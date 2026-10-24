@@ -20,10 +20,13 @@ func normalizeOrder(order *float64) float64 {
 	return *order
 }
 
-// sortByPrecedence — tier, then order within tier, then name for determinism.
-// (verify tier ordering + default-tier position — ADR 0005)
+// sortByPrecedence — tier order, tier name on tie (Calico rule), then order
+// within tier, then name for determinism.
 func sortByPrecedence(policies []globalPolicy) {
 	sort.SliceStable(policies, func(left, right int) bool {
+		if policies[left].tierOrder != policies[right].tierOrder {
+			return policies[left].tierOrder < policies[right].tierOrder
+		}
 		if policies[left].tier != policies[right].tier {
 			return policies[left].tier < policies[right].tier
 		}

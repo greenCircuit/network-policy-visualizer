@@ -1,0 +1,4 @@
+description: k8s deny-all on both directions reads as air-gapped
+workloads:
+  vault/secrets:
+    statuses: [air-gapped]

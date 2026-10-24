@@ -1,0 +1,56 @@
+# k8s NP (order 1000) has no egress rules → matches nothing, evaluation
+# continues to Calico GNP order 2000: allow cluster + LAN, deny rest.
+# Live cluster shape: egress-default-deny vs services NPs.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: plain
+  labels:
+    kubernetes.io/metadata.name: plain
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: plain
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: registry.example.com/scenarios/web:1.0.0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-deny-all
+  namespace: plain
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-default-deny
+spec:
+  order: 2000
+  tier: default
+  selector: all()
+  types: [Egress]
+  egress:
+    - action: Allow
+      source: {}
+      destination:
+        nets: [10.42.0.0/16, 10.43.0.0/16, 192.168.8.0/24]
+    - action: Deny
+      source: {}
+      destination: {}

@@ -2,10 +2,12 @@ package calico
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"alatyr/internal/config"
 	"alatyr/internal/k8s"
 	"alatyr/internal/models"
 
@@ -44,6 +46,7 @@ func newTestResult() *models.EvaluationResult {
 		NodePolicies:   map[string][]models.PolicyRef{},
 		NodeRules:      map[string]models.NodeRules{},
 		Nodes:          map[string]models.WorkloadNode{},
+		Chains:         map[string][]models.ChainTier{},
 	}
 }
 
@@ -695,5 +698,165 @@ func TestToGlobalPolicy_RejectsUnsupportedPeers(t *testing.T) {
 				t.Errorf("ingress %q: expected error to mention %q; got %q", tc.name, tc.wantSub, err.Error())
 			}
 		})
+	}
+}
+
+func chainTestPolicy(name, tier string, order float64, egress []calicoRule) globalPolicy {
+	gp := buildTestPolicy(name, true, false, egress, nil)
+	gp.tier = tier
+	gp.order = order
+	return gp
+}
+
+func chainFor(t *testing.T, cache nsSelection) []models.ChainTier {
+	t.Helper()
+	result := newTestResult()
+	result.Chains = map[string][]models.ChainTier{}
+	(&source{}).resolveWorkload(cache, testWorkload(), "ns-a", result)
+	return result.Chains["workload-1"]
+}
+
+func assertChain(t *testing.T, got, want []models.ChainTier) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("chain tiers: got %d %+v, want %d %+v", len(got), got, len(want), want)
+	}
+	for index := range want {
+		if !reflect.DeepEqual(got[index], want[index]) {
+			t.Errorf("tier %d\n got  %+v\n want %+v", index, got[index], want[index])
+		}
+	}
+}
+
+// Default tier split around the k8s NP slot (order 1000).
+func TestResolveWorkload_Chain_DefaultTierSplitAroundK8s(t *testing.T) {
+	before := chainTestPolicy("lan-allow-pre", "default", 500,
+		[]calicoRule{{action: models.ActionAllow, nets: []string{"192.168.8.0/24"}}})
+	after := chainTestPolicy("default-deny-post", "default", 2000, []calicoRule{
+		{action: models.ActionAllow, nets: []string{"192.168.9.0/24"}},
+		{action: models.ActionDeny},
+	})
+
+	got := chainFor(t, testCache([]globalPolicy{before, after}))
+
+	assertChain(t, got, []models.ChainTier{{
+		Name:     "default",
+		HoldsK8s: true,
+		Before: models.SegmentVerdicts{Egress: models.DirectionVerdicts{
+			Selected: true, Lan: models.VerdictAllow,
+			Rules: []models.ChainRule{{Nets: []string{"192.168.8.0/24"}, Verdict: models.VerdictAllow}},
+		}},
+		After: models.SegmentVerdicts{Egress: models.DirectionVerdicts{
+			Selected: true, Lan: models.VerdictAllow, Internet: models.VerdictDeny,
+			Rules: []models.ChainRule{
+				{Nets: []string{"192.168.9.0/24"}, Verdict: models.VerdictAllow},
+				{Verdict: models.VerdictDeny},
+			},
+		}},
+		EndAction: models.VerdictDeny,
+	}})
+}
+
+// egress-guard example: tier before default, Pass enrollment + Pass floor.
+// Pass ends the tier → enrollment hides the floor for the class it matches.
+func TestResolveWorkload_Chain_GuardTierPass(t *testing.T) {
+	prev := config.Get()
+	config.Set(config.Config{PodCIDR: "10.42.0.0/16", SvcCIDR: "10.43.0.0/16"})
+	t.Cleanup(func() { config.Set(prev) })
+
+	enroll := chainTestPolicy("egress-guard.egress-enroll-namespaces", "egress-guard", 500,
+		[]calicoRule{{isPass: true}})
+	floor := chainTestPolicy("egress-guard.egress-default-deny", "egress-guard", 2000, []calicoRule{
+		{isPass: true, nets: []string{"10.42.0.0/16", "10.43.0.0/16", "192.168.8.0/24"}},
+		{action: models.ActionDeny},
+	})
+	tiers := map[string]tierInfo{
+		"egress-guard": {order: 5000, endAction: models.VerdictDeny},
+		"default":      {order: 1000000, endAction: models.VerdictDeny},
+	}
+	for _, gp := range []*globalPolicy{&enroll, &floor} {
+		gp.tierOrder = tiers[gp.tier].order
+	}
+	guardTier := func(egress models.DirectionVerdicts) models.ChainTier {
+		return models.ChainTier{
+			Name:      "egress-guard",
+			Before:    models.SegmentVerdicts{Egress: egress},
+			EndAction: models.VerdictDeny,
+		}
+	}
+	emptyDefault := models.ChainTier{Name: "default", HoldsK8s: true, EndAction: models.VerdictDeny}
+	floorRules := []models.ChainRule{
+		{Nets: []string{"10.42.0.0/16", "10.43.0.0/16", "192.168.8.0/24"}, Verdict: models.VerdictPass},
+		{Verdict: models.VerdictDeny},
+	}
+
+	t.Run("floor only", func(t *testing.T) {
+		cache := testCache([]globalPolicy{floor})
+		cache.tiers = tiers
+		assertChain(t, chainFor(t, cache), []models.ChainTier{
+			guardTier(models.DirectionVerdicts{
+				Selected: true, Internet: models.VerdictDeny,
+				Lan: models.VerdictPass, Cluster: models.VerdictPass,
+				Rules: floorRules,
+			}),
+			emptyDefault,
+		})
+	})
+	t.Run("enrolled", func(t *testing.T) {
+		cache := testCache([]globalPolicy{enroll, floor})
+		cache.tiers = tiers
+		assertChain(t, chainFor(t, cache), []models.ChainTier{
+			guardTier(models.DirectionVerdicts{
+				Selected: true, Internet: models.VerdictPass,
+				Rules: append([]models.ChainRule{{Verdict: models.VerdictPass}}, floorRules...),
+			}),
+			emptyDefault,
+		})
+	})
+}
+
+// Calico ingress: peer nets from source, ports from destination (target pod).
+func TestConvertRules_IngressPortsFromDestination(t *testing.T) {
+	tcp := numorstring.ProtocolFromString("TCP")
+	rules := []calicov3.Rule{{
+		Action:      calicov3.Deny,
+		Protocol:    &tcp,
+		Source:      calicov3.EntityRule{Nets: []string{"203.0.113.0/24"}},
+		Destination: calicov3.EntityRule{Ports: []numorstring.Port{numorstring.SinglePort(22)}},
+	}}
+	got, err := convertRules(rules, models.DirectionIngress)
+	if err != nil {
+		t.Fatalf("convertRules: %v", err)
+	}
+	want := []models.Port{{Port: 22, Protocol: "TCP"}}
+	if !reflect.DeepEqual(got[0].ports, want) {
+		t.Errorf("ports: got %+v, want %+v", got[0].ports, want)
+	}
+	if !reflect.DeepEqual(got[0].nets, []string{"203.0.113.0/24"}) {
+		t.Errorf("nets: got %v, want source nets", got[0].nets)
+	}
+}
+
+// Source-side ports = source-port match; not modelled → fail loud, either direction.
+func TestConvertRules_SourcePortsRejected(t *testing.T) {
+	for _, direction := range []models.Direction{models.DirectionIngress, models.DirectionEgress} {
+		rules := []calicov3.Rule{{
+			Action: calicov3.Allow,
+			Source: calicov3.EntityRule{Ports: []numorstring.Port{numorstring.SinglePort(53)}},
+		}}
+		if _, err := convertRules(rules, direction); err == nil {
+			t.Errorf("%s: expected error for source ports", direction)
+		}
+	}
+}
+
+// Ingress destination.notPorts would broaden to all-ports if dropped → fail loud.
+func TestConvertRules_IngressDestinationNotPortsRejected(t *testing.T) {
+	rules := []calicov3.Rule{{
+		Action:      calicov3.Deny,
+		Destination: calicov3.EntityRule{NotPorts: []numorstring.Port{numorstring.SinglePort(443)}},
+	}}
+	if _, err := convertRules(rules, models.DirectionIngress); err == nil {
+		t.Error("expected error for ingress destination notPorts")
 	}
 }

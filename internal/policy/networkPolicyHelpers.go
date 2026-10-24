@@ -36,6 +36,14 @@ func IsIpBlockClusterInternal(block networkingv1.IPBlock) bool {
 	return CidrContains(cfg.PodCIDR, block.CIDR) || CidrContains(cfg.SvcCIDR, block.CIDR)
 }
 
+// IsIpBlockClusterOverlap reports whether the IPBlock sits inside or covers
+// the pod or service CIDR (e.g. 10.42.0.0/16 rule vs a /24 config).
+func IsIpBlockClusterOverlap(block networkingv1.IPBlock) bool {
+	cfg := config.Get()
+	return IsIpBlockClusterInternal(block) ||
+		CidrContains(block.CIDR, cfg.PodCIDR) || CidrContains(block.CIDR, cfg.SvcCIDR)
+}
+
 // IsIpBlockLanAccess reports whether the IPBlock targets a private LAN outside
 // the cluster: anything that is not 0.0.0.0/0, not cluster-internal, and not the
 // API server.

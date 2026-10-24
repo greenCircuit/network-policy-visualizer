@@ -9,6 +9,7 @@ type globalPolicy struct {
 	name        string
 	order       float64 // math.MaxFloat64 when Spec.Order unset (sorts last)
 	tier        string
+	tierOrder   float64 // Tier spec.order; MaxFloat64 when unset (applied last)
 	ingress     []calicoRule
 	egress      []calicoRule
 	doesIngress bool // Spec.Types includes Ingress
@@ -46,6 +47,7 @@ type nsSelection struct {
 	ingressBuckets    []bucketKey
 	egressCandidates  map[bucketKey][]bucketCandidate
 	ingressCandidates map[bucketKey][]bucketCandidate
+	tiers             map[string]tierInfo // nil → built-in default tier only
 }
 
 // peerKind — which matching algebra a destination probe point uses. CIDR today

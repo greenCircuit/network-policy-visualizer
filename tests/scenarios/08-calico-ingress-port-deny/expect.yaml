@@ -1,0 +1,6 @@
+description: >
+  Ingress port-scoped Deny. Calico ingress ports live under destination (target
+  pod). Deny :22 only; other ports reach the tier-end Pass, k8s opens the rest.
+workloads:
+  shop/web:
+    statuses: [internet-full]

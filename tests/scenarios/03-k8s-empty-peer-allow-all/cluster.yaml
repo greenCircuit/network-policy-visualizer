@@ -1,0 +1,82 @@
+# k8s rule with no to/from = every peer. Shapes from live cluster:
+#
+#   ops/controller  flux allow-egress: egress [{}] + ingress from own ns
+#                   → egress open to everything
+#   ops/cache       redis-style: ingress rule with ports only, egress locked
+#                   → ingress open to everything on 6379
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ops
+  labels:
+    kubernetes.io/metadata.name: ops
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller
+  namespace: ops
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: controller
+  template:
+    metadata:
+      labels:
+        app: controller
+    spec:
+      containers:
+        - name: controller
+          image: registry.example.com/scenarios/controller:1.0.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cache
+  namespace: ops
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: cache
+  template:
+    metadata:
+      labels:
+        app: cache
+    spec:
+      containers:
+        - name: cache
+          image: registry.example.com/scenarios/cache:1.0.0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: controller-allow-egress
+  namespace: ops
+spec:
+  podSelector:
+    matchLabels:
+      app: controller
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cache-port-only
+  namespace: ops
+spec:
+  podSelector:
+    matchLabels:
+      app: cache
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - port: 6379
+          protocol: TCP

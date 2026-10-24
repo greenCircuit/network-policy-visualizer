@@ -52,7 +52,8 @@ type InformerClient struct {
 	apLister istiolisters.AuthorizationPolicyLister // nil if security.istio.io/v1 absent
 	paLister istiolisters.PeerAuthenticationLister  // nil if security.istio.io/v1 absent
 
-	gnpLister calicolisters.GlobalNetworkPolicyLister // nil if projectcalico.org/v3 absent
+	gnpLister  calicolisters.GlobalNetworkPolicyLister // nil if projectcalico.org/v3 absent
+	tierLister calicolisters.TierLister                // nil if projectcalico.org/v3 absent
 
 	// syncedResources is the closed set of GVK strings whose informer cache
 	// completed sync during NewInformerClient. Populated once at startup;
@@ -128,6 +129,7 @@ func NewInformerClient(kubeconfigPath string, stopCh <-chan struct{}) (*Informer
 		gnpInf := calicoFactory.Projectcalico().V3().GlobalNetworkPolicies()
 		c.calicoFactory = calicoFactory
 		c.gnpLister = gnpInf.Lister()
+		c.tierLister = calicoFactory.Projectcalico().V3().Tiers().Lister()
 	}
 
 	coreFactory.Start(stopCh)
@@ -289,6 +291,14 @@ func (c *InformerClient) GetGlobalNetworkPolicies() ([]*calicov3.GlobalNetworkPo
 		return nil, nil
 	}
 	return c.gnpLister.List(labels.Everything())
+}
+
+// GetTiers returns (nil, nil) when projectcalico.org/v3 isn't served.
+func (c *InformerClient) GetTiers() ([]*calicov3.Tier, error) {
+	if c.tierLister == nil {
+		return nil, nil
+	}
+	return c.tierLister.List(labels.Everything())
 }
 
 func (c *InformerClient) GetGlobalNetworkPolicyByName(name string) (*calicov3.GlobalNetworkPolicy, error) {

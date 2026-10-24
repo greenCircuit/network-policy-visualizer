@@ -73,9 +73,10 @@ func toGlobalPolicy(gnp *calicov3.GlobalNetworkPolicy) (globalPolicy, error) {
 
 // convertRules flattens Calico ingress/egress rules to calicoRule. The peer is
 // the Destination EntityRule for egress, Source for ingress — the side whose
-// nets/ports the engine resolves against. Log rules drop out (Calico logs and
-// continues; no verdict). Only nets/notNets/ports carry through; label-scoped
-// peers fail loud in checkPeerSupported rather than collapse to catch-all.
+// nets the engine resolves against. Ports always come from Destination (ingress:
+// the target pod's ports). Log rules drop out (Calico logs and continues; no
+// verdict). Only nets/notNets/ports carry through; label-scoped peers fail loud
+// in checkPeerSupported rather than collapse to catch-all.
 func convertRules(rules []calicov3.Rule, direction models.Direction) ([]calicoRule, error) {
 	out := make([]calicoRule, 0, len(rules))
 	for index, rule := range rules {
@@ -89,7 +90,10 @@ func convertRules(rules []calicov3.Rule, direction models.Direction) ([]calicoRu
 		if err := checkPeerSupported(peer, direction, index); err != nil {
 			return nil, err
 		}
-		ports, err := convertPorts(peer.Ports, rule.Protocol)
+		if err := checkPortsSupported(rule, direction, index); err != nil {
+			return nil, err
+		}
+		ports, err := convertPorts(rule.Destination.Ports, rule.Protocol)
 		if err != nil {
 			return nil, err
 		}
@@ -122,13 +126,28 @@ func checkPeerSupported(peer calicov3.EntityRule, direction models.Direction, in
 		unsupported = "serviceAccounts"
 	case peer.Services != nil:
 		unsupported = "services"
-	case len(peer.NotPorts) > 0:
-		unsupported = "notPorts"
 	}
 	if unsupported == "" {
 		return nil
 	}
 	return fmt.Errorf("%s rule %d: peer %s not yet supported", direction, index, unsupported)
+}
+
+// checkPortsSupported rejects port fields the engine can't model. Source-side
+// ports = source-port match; notPorts = all-but. Either dropped silently would
+// broaden the rule to all ports.
+func checkPortsSupported(rule calicov3.Rule, direction models.Direction, index int) error {
+	unsupported := ""
+	switch {
+	case len(rule.Source.Ports) > 0:
+		unsupported = "source ports"
+	case len(rule.Source.NotPorts) > 0 || len(rule.Destination.NotPorts) > 0:
+		unsupported = "notPorts"
+	}
+	if unsupported == "" {
+		return nil
+	}
+	return fmt.Errorf("%s rule %d: %s not yet supported", direction, index, unsupported)
 }
 
 // mapAction maps a Calico action to the engine's allow/deny. Pass carries via

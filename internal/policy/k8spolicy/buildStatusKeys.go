@@ -117,6 +117,10 @@ func buildPolicyStatus(policies []*networkingv1.NetworkPolicy) models.PolicyStat
 		}
 
 		for _, rule := range networkPolicy.Spec.Egress {
+			// no to = every peer; allow-all badges as internet only
+			if len(rule.To) == 0 {
+				policyStatus.InternetEgress = true
+			}
 			for _, peer := range rule.To {
 				if peer.NamespaceSelector != nil && networkPolicy.Namespace != peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] {
 					policyStatus.CrossNS = true
@@ -141,6 +145,10 @@ func buildPolicyStatus(policies []*networkingv1.NetworkPolicy) models.PolicyStat
 		}
 
 		for _, rule := range networkPolicy.Spec.Ingress {
+			// no from = every peer; allow-all badges as internet only
+			if len(rule.From) == 0 {
+				policyStatus.InternetIngress = true
+			}
 			for _, peer := range rule.From {
 				if peer.NamespaceSelector != nil && networkPolicy.Namespace != peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] {
 					policyStatus.CrossNS = true

@@ -260,7 +260,9 @@ func stringsEqual(a, b []string) bool {
 // UpdateStatusKeys populates every workload's effective Statuses (intersection
 // across all engines) and per-engine StatusesBySource (used by the detail
 // panel). statusBySource is keyed first by workload ID, then by PolicySource.Name().
-func UpdateStatusKeys(nodes []models.WorkloadNode, statusBySource map[string]map[string]models.PolicyStatus) []models.WorkloadNode {
+// chains: workload ID → Calico tier chain; when present k8s + calico collapse
+// into one chain-resolved status before the AND with other engines (istio).
+func UpdateStatusKeys(nodes []models.WorkloadNode, statusBySource map[string]map[string]models.PolicyStatus, chains map[string][]models.ChainTier) []models.WorkloadNode {
 	for index := range nodes {
 		node := &nodes[index]
 		bySource := statusBySource[node.ID]
@@ -269,15 +271,29 @@ func UpdateStatusKeys(nodes []models.WorkloadNode, statusBySource map[string]map
 		}
 
 		perEngineKeys := make(map[string][]models.StatusKey, len(bySource))
-		perEngineStatus := make([]models.PolicyStatus, 0, len(bySource))
 		for sourceName, status := range bySource {
 			perEngineKeys[sourceName] = policy.DeriveStatusKeys(status)
-			perEngineStatus = append(perEngineStatus, status)
 		}
 		node.StatusesBySource = perEngineKeys
 
-		effective := policy.IntersectPolicyStatus(perEngineStatus)
+		effective := policy.IntersectPolicyStatus(layerStatuses(bySource, chains[node.ID]))
 		node.Statuses = policy.DeriveStatusKeys(effective)
 	}
 	return nodes
+}
+
+// layerStatuses — per-layer statuses for the AND. With a Calico chain, k8s and
+// calico are one first-match layer; every other engine stays its own layer.
+func layerStatuses(bySource map[string]models.PolicyStatus, chain []models.ChainTier) []models.PolicyStatus {
+	statuses := make([]models.PolicyStatus, 0, len(bySource))
+	for sourceName, status := range bySource {
+		if chain != nil && (sourceName == policy.K8sEngine || sourceName == policy.CalicoEngine) {
+			continue
+		}
+		statuses = append(statuses, status)
+	}
+	if chain != nil {
+		statuses = append(statuses, policy.ResolveNetworkChain(chain, bySource[policy.K8sEngine]))
+	}
+	return statuses
 }

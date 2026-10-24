@@ -143,7 +143,7 @@ build-binary:
     when: on_success
     expire_in: 10 days
 
-cli-test:
+cli-test-dry-run:
   needs:
     - img-base
     - release-dry-run
@@ -169,6 +169,22 @@ cli-test:
     - when: on_success
       variables:
         IMG_TAG: "$BUILD_VERSION-$CI_COMMIT_BRANCH"
+
+# tests/scenarios: shipped binary vs YAML clusters, asserts status keys.
+# No cluster — binary runs with -f per scenario. Gating.
+scenario-test:
+  needs:
+    - build-binary
+  stage: smoke-tests
+  image: registry.dev.local/home-lab/network-policy-visualizer/smoke:0.1.2-49-metrics-enpoint-and-grafana-dashboard
+  script:
+    - chmod +x ./alatyr
+    - cd tests/scenarios
+    - ALATYR_BINARY=$CI_PROJECT_DIR/alatyr pytest -vv --junitxml=junit.xml
+  artifacts:
+    when: always
+    reports:
+      junit: tests/scenarios/junit.xml
 
 smoke-tests:
   needs:
@@ -273,7 +289,7 @@ dockerfile-check:
     name: aquasec/trivy:latest
     entrypoint: [""]
   script:
-    - trivy config . --exit-code 1 --severity HIGH,CRITICAL --skip-files Dockerfile.sandbox,Dockerfile.tests --skip-dirs test-data
+    - trivy config . --exit-code 1 --severity HIGH,CRITICAL --skip-files Dockerfile.sandbox,Dockerfile.tests --skip-dirs test-data,tests/scenarios
 
 git-leaks:
   stage: security

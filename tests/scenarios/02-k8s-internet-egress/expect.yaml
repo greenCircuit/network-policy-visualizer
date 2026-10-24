@@ -1,0 +1,4 @@
+description: explicit 0.0.0.0/0 egress, locked ingress → internet-egress only
+workloads:
+  notify/sender:
+    statuses: [internet-egress]

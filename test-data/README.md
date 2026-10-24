@@ -19,7 +19,7 @@ cluster. Only `demo/` is embedded (`embed.go`); scenarios load from disk.
 | `01-k8s-baseline` | `front`, `back` | k8s NetworkPolicy only: internet/lan ipBlock badges, air-gapped, ns-scoped ingress, one cross-ns arrow, one no-policy coverage gap (`front/scratch`) |
 | `02-istio-l7` | `svc`, `clients`, `legacy`, `istio-system` | Istio ALLOW with L7 (methods/paths, hosts), DENY as a separate edge, root-namespace policy, k8s+istio status intersection |
 | `03-mtls-matrix` | `mesh`, `outside` | Every mTLS verdict (strict / permissive / disable / unset), out-of-mesh workload, duplicate PeerAuth at one scope, DISABLE→STRICT mismatch edge |
-| `04-calico-globals` | `edge`, `infra` | Calico GNP tier/order precedence, ns-selector fan-out, `cidr scope mismatch` against a narrower k8s NP, calico-denies-what-k8s-allows |
+| `04-calico-globals` | `edge`, `infra` | Calico chain: tier order, k8s NPs at default-tier order 1000, ns-selector fan-out, `cidr scope mismatch` by k8s shadowing a later-tier allow, calico-denies-what-k8s-allows (deny before order 1000) |
 | `05-workload-kinds` | `kinds` | One workload of every node type — deployment, statefulset, daemonset, cronjob, job, bare pod, CIDR peer, ns node — plus a Succeeded pod that must not render |
 
 ### Fixture rules

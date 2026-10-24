@@ -1,0 +1,6 @@
+description: rule without to/from allows every peer, must not read as air-gapped
+workloads:
+  ops/controller:
+    statuses: [internet-egress, ns-ingress-access]
+  ops/cache:
+    statuses: [internet-ingress]

@@ -1,0 +1,4 @@
+description: calico order-500 allow-all beats k8s ns-only egress → internet egress
+workloads:
+  enrolled/api:
+    statuses: [internet-egress, ns-ingress-access]
