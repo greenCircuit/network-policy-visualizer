@@ -1,0 +1,56 @@
+# Calico GNP order 500 Deny runs before k8s NPs (order 1000, default tier).
+# Deny is final → the k8s 0.0.0.0/0 egress allow never gets evaluated.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: locked
+  labels:
+    kubernetes.io/metadata.name: locked
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: locked
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - name: worker
+          image: registry.example.com/scenarios/worker:1.0.0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: worker-internet
+  namespace: locked
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-deny-locked
+spec:
+  order: 500
+  tier: default
+  selector: all()
+  namespaceSelector: kubernetes.io/metadata.name in {"locked"}
+  types: [Egress]
+  egress:
+    - action: Deny
+      source: {}
+      destination: {}

@@ -6,6 +6,7 @@ import (
 	"alatyr/internal/models"
 	"alatyr/internal/policy"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -143,9 +144,13 @@ func TestBuildStatusKeys_ImplicitIngressOnly(t *testing.T) {
 }
 
 // Implicit PolicyTypes with egress rules → both directions locked → isolated.
+// Peer = specific pod: no access dimension flips.
 func TestBuildStatusKeys_ImplicitBothLocked(t *testing.T) {
+	specificPod := networkingv1.NetworkPolicyPeer{
+		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "db"}},
+	}
 	networkPolicy := makeNetworkPolicy("ns-a", nil, nil,
-		[]networkingv1.NetworkPolicyEgressRule{egressTo()},
+		[]networkingv1.NetworkPolicyEgressRule{egressTo(specificPod)},
 	)
 	got := deriveStatusKeys([]networkingv1.NetworkPolicy{networkPolicy})
 	if !hasStatus(got, models.StatusIsolated) {
@@ -515,5 +520,76 @@ func TestBuildStatusKeys_InnerNsEgress_DifferentNs_NoCrossNsEgressAccess(t *test
 	}
 	if !hasStatus(got, models.StatusCrossNamespace) {
 		t.Error("expected StatusCrossNamespace: namespaceSelector points to different namespace")
+	}
+}
+
+// ── empty peers: rule without to/from = every peer ───────────────────────────
+
+func portRule(protocol corev1.Protocol, number int32) []networkingv1.NetworkPolicyPort {
+	return []networkingv1.NetworkPolicyPort{{Protocol: &protocol, Port: intPort(number)}}
+}
+
+// flux allow-egress shape: egress [{}] → open egress, not air-gapped.
+func TestBuildStatusKeys_EmptyEgressRule_AllowsEveryPeer(t *testing.T) {
+	networkPolicy := makeNetworkPolicy("ns-a",
+		[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+		nil,
+		[]networkingv1.NetworkPolicyEgressRule{egressTo()},
+	)
+	got := deriveStatusKeys([]networkingv1.NetworkPolicy{networkPolicy})
+	if !hasStatus(got, models.StatusInternetEgress) {
+		t.Errorf("expected StatusInternetEgress: egress rule without to allows every peer; got %v", got)
+	}
+	if hasStatus(got, models.StatusIsolated) {
+		t.Errorf("unexpected StatusIsolated with open egress; got %v", got)
+	}
+}
+
+// ingress [{}] → open ingress, not air-gapped.
+func TestBuildStatusKeys_EmptyIngressRule_AllowsEveryPeer(t *testing.T) {
+	networkPolicy := makeNetworkPolicy("ns-a",
+		[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+		[]networkingv1.NetworkPolicyIngressRule{ingressFrom()},
+		nil,
+	)
+	got := deriveStatusKeys([]networkingv1.NetworkPolicy{networkPolicy})
+	if !hasStatus(got, models.StatusInternetIngress) {
+		t.Errorf("expected StatusInternetIngress: ingress rule without from allows every peer; got %v", got)
+	}
+	if hasStatus(got, models.StatusIsolated) {
+		t.Errorf("unexpected StatusIsolated with open ingress; got %v", got)
+	}
+}
+
+// redis shape: ingress rule with ports only → any source on that port.
+func TestBuildStatusKeys_PortsOnlyIngressRule_AllowsEveryPeer(t *testing.T) {
+	networkPolicy := makeNetworkPolicy("ns-a",
+		[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+		[]networkingv1.NetworkPolicyIngressRule{{Ports: portRule(corev1.ProtocolTCP, 6379)}},
+		nil,
+	)
+	got := deriveStatusKeys([]networkingv1.NetworkPolicy{networkPolicy})
+	if !hasStatus(got, models.StatusInternetIngress) {
+		t.Errorf("expected StatusInternetIngress: ports-only ingress allows any source on 6379; got %v", got)
+	}
+	if hasStatus(got, models.StatusIsolated) {
+		t.Errorf("unexpected StatusIsolated; got %v", got)
+	}
+}
+
+// DNS-only egress: any destination on :53 → internet-egress. Ports ignored
+// for badges, same as 0.0.0.0/0 handling.
+func TestBuildStatusKeys_PortsOnlyEgressRule_DNS_AllowsEveryPeer(t *testing.T) {
+	networkPolicy := makeNetworkPolicy("ns-a",
+		[]networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress},
+		nil,
+		[]networkingv1.NetworkPolicyEgressRule{{Ports: portRule(corev1.ProtocolUDP, 53)}},
+	)
+	got := deriveStatusKeys([]networkingv1.NetworkPolicy{networkPolicy})
+	if !hasStatus(got, models.StatusInternetEgress) {
+		t.Errorf("expected StatusInternetEgress: ports-only egress reaches any destination on 53; got %v", got)
+	}
+	if hasStatus(got, models.StatusIsolated) {
+		t.Errorf("unexpected StatusIsolated; got %v", got)
 	}
 }

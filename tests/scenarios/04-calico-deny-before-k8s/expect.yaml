@@ -1,0 +1,4 @@
+description: calico order-500 deny beats k8s internet allow → air-gapped
+workloads:
+  locked/worker:
+    statuses: [air-gapped]

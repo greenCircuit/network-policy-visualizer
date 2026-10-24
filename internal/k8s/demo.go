@@ -30,6 +30,7 @@ type DemoClient struct {
 	authorizationPolicies map[string][]*istiosec.AuthorizationPolicy
 	peerAuthentications   map[string][]*istiosec.PeerAuthentication
 	globalNetworkPolicies []*calicov3.GlobalNetworkPolicy // cluster-scoped, no ns key
+	tiers                 []*calicov3.Tier                // cluster-scoped, no ns key
 }
 
 func NewDemoClient(dataFS fs.FS, dir string) (*DemoClient, error) {
@@ -176,6 +177,13 @@ func (c *DemoClient) parseFile(data []byte) error {
 				return err
 			}
 			c.globalNetworkPolicies = append(c.globalNetworkPolicies, gnp)
+
+		case "Tier":
+			tier := &calicov3.Tier{}
+			if err := json.Unmarshal(jsonBytes, tier); err != nil {
+				return err
+			}
+			c.tiers = append(c.tiers, tier)
 		}
 	}
 	return nil
@@ -250,6 +258,10 @@ func (c *DemoClient) GetPeerAuthentications(ns string) ([]*istiosec.PeerAuthenti
 
 func (c *DemoClient) GetGlobalNetworkPolicies() ([]*calicov3.GlobalNetworkPolicy, error) {
 	return c.globalNetworkPolicies, nil
+}
+
+func (c *DemoClient) GetTiers() ([]*calicov3.Tier, error) {
+	return c.tiers, nil
 }
 
 func (c *DemoClient) GetGlobalNetworkPolicyByName(name string) (*calicov3.GlobalNetworkPolicy, error) {

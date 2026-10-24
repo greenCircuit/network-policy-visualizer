@@ -1,0 +1,113 @@
+# egress-guard tier (order 5000, before default tier where k8s NPs live).
+# Enrollment Passes to default tier; floor Passes cluster+LAN, denies rest.
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata:
+  name: egress-guard
+spec:
+  order: 5000
+  defaultAction: Deny
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-guard.egress-enroll-namespaces
+spec:
+  tier: egress-guard
+  order: 500
+  namespaceSelector: kubernetes.io/metadata.name in {"enrolled"}
+  selector: all()
+  types: [Egress]
+  egress:
+    - action: Pass
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-guard.egress-default-deny
+spec:
+  tier: egress-guard
+  order: 2000
+  selector: all()
+  types: [Egress]
+  egress:
+    - action: Pass
+      destination:
+        nets: [10.42.0.0/16, 10.43.0.0/16, 192.168.8.0/24]
+    - action: Deny
+---
+# floored ns: k8s allows 0.0.0.0/0, floor still denies internet
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: floored
+  labels:
+    kubernetes.io/metadata.name: floored
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: floored
+spec:
+  selector:
+    matchLabels:
+      app: app
+  template:
+    metadata:
+      labels:
+        app: app
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: internet-egress
+  namespace: floored
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+---
+# enrolled ns: guard Passes, k8s ns-only egress decides
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: enrolled
+  labels:
+    kubernetes.io/metadata.name: enrolled
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: enrolled
+spec:
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: own-ns-only
+  namespace: enrolled
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: enrolled
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: enrolled

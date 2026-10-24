@@ -1,0 +1,4 @@
+description: unmatched k8s egress falls through to calico order-2000 LAN allow
+workloads:
+  plain/web:
+    statuses: [lan-egress]

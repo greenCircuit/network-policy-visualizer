@@ -16,7 +16,7 @@
   {
     "id": "engine-contradiction",
     "label": "The policy says allow, but traffic dies",
-    "caption": "The NetworkPolicy permits this path. A cluster-scoped Calico policy denies it — and effective reachability is the AND across every engine.",
+    "caption": "The NetworkPolicy permits this path. A cluster-scoped Calico policy ordered ahead of it denies it first — Calico's first match wins, the NetworkPolicy is never reached.",
     "cta": "Compare the arrow on the canvas with the verdict in the panel header.",
     "namespaces": ["payments"],
     "view": "graph",

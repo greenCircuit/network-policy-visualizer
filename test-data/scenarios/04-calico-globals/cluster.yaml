@@ -1,15 +1,19 @@
-# calico-globals — Calico GlobalNetworkPolicy as its own engine: tier/order
-# precedence, ns-selector fan-out, and the cross-engine "cidr scope mismatch"
-# against a narrower k8s NetworkPolicy.
+# calico-globals — Calico GlobalNetworkPolicy + k8s NetworkPolicy in one
+# Calico first-match chain: tiers by order, k8s NPs in default tier at order
+# 1000, ns-selector fan-out.
 #
-#   order 100  egress-infra-full     ns=infra          → full egress (exempt)
-#   order 500  egress-corp-range     ns=edge           → 172.20.0.0/16
-#   order 1000 egress-cluster-only   all()             → pod + service CIDR
+#   default tier (1000000), k8s NPs at order 1000:
+#     order 100  egress-infra-full     ns=infra     → full egress (exempt)
+#     order 900  egress-proxy-lockdown app=proxy    → cluster nets, deny rest
+#     order 1000 egress-cluster-only   all()        → pod + service CIDR
+#   baseline-corp tier (2000000), after default:
+#     order 500  egress-corp-range     ns=edge      → 172.20.0.0/16
 #
-#   edge/relay     k8s NP allows only 172.20.5.42/32 inside Calico's /16
-#                  → cidr scope mismatch issue, engines disagree on scope
-#   edge/proxy     k8s NP allows 0.0.0.0/0 egress, Calico order 1000 denies it
-#                  → calico deny badge on an otherwise internet-egress workload
+#   edge/relay     k8s NP allows only 172.20.5.42/32; default tier ends in deny
+#                  before baseline's /16 allow is reached
+#                  → cidr scope mismatch by k8s
+#   edge/proxy     k8s NP allows 0.0.0.0/0:443, lockdown at 900 denies first
+#                  → policy conflict by calico
 #   infra/agent    exempt at order 100, no k8s policy → coverage gap under k8s
 ---
 apiVersion: v1
@@ -98,12 +102,22 @@ spec:
   egress:
     - action: Allow
 ---
+# Tier after default: reached only when default tier passes / doesn't select.
+apiVersion: projectcalico.org/v3
+kind: Tier
+metadata:
+  name: baseline-corp
+spec:
+  order: 2000000
+  defaultAction: Deny
+---
 # Wider than the paired k8s NP on relay below — the mismatch fixture.
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata:
-  name: egress-corp-range
+  name: baseline-corp.egress-corp-range
 spec:
+  tier: baseline-corp
   order: 500
   selector: all()
   namespaceSelector: kubernetes.io/metadata.name == 'edge'
@@ -115,7 +129,25 @@ spec:
         nets:
           - 172.20.0.0/16
 ---
-# Baseline lockdown: east-west only. proxy's 0.0.0.0/0 k8s egress lands here.
+# proxy lockdown before k8s NPs: denies the 0.0.0.0/0 k8s allows.
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-proxy-lockdown
+spec:
+  order: 900
+  selector: app == 'proxy'
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      destination:
+        nets:
+          - 10.42.0.0/16
+          - 10.43.0.0/16
+    - action: Deny
+---
+# East-west allow after k8s NPs (no deny: unmatched falls to tier end).
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata:
@@ -153,7 +185,7 @@ spec:
         - protocol: TCP
           port: 9090
 ---
-# proxy: k8s says the internet is fine, Calico order 1000 says cluster-only.
+# proxy: k8s says the internet is fine, Calico lockdown at 900 denies first.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

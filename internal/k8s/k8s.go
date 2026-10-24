@@ -26,6 +26,8 @@ type KubernetesClient interface {
 	// GlobalNetworkPolicy is cluster-scoped — no namespace arg. Returns
 	// (nil, nil) when the projectcalico.org/v3 API isn't served.
 	GetGlobalNetworkPolicies() ([]*calicov3.GlobalNetworkPolicy, error)
+	// Tier is cluster-scoped. (nil, nil) when Calico isn't installed.
+	GetTiers() ([]*calicov3.Tier, error)
 
 	// single-object fetch by name, for on-demand manifest view
 	GetK8sPolicyByName(ns string, name string) (*networkingv1.NetworkPolicy, error)

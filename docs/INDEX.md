@@ -16,6 +16,7 @@ Grep from the directory to find specific symbols. File-level detail lives in the
 | `chart/` | Helm chart for cluster deploy |
 | `test-data/demo/` | Full curated demo cluster, embedded, served on `DEMO_MODE=true` |
 | `test-data/scenarios/` | Small single-purpose fixture clusters for e2e, loaded with `-f <dir>` |
+| `tests/scenarios/` | Declarative scenarios: YAML clusters + `expect.yaml` (real-enforcement status keys). pytest runner `test_scenarios.py` boots binary per dir, own rootdir (no cluster). CI job `scenario-test` |
 | `tests/` | Integration tests |
 | `docs/` | Architecture notes, specs, backlog, reviews, this index |
 
@@ -28,7 +29,7 @@ Grep from the directory to find specific symbols. File-level detail lives in the
 | `internal/policy/` | Policy abstraction: `PolicySource` interface, `Rule`/`Action`/`L7Match` types, shared status catalog + derive/intersect, CIDR helpers, one subfolder per engine |
 | `internal/policy/k8spolicy/` | k8s NetworkPolicy engine. Emits allow tuples + per-workload `PolicyStatus` |
 | `internal/policy/istio/` | Istio AuthorizationPolicy engine. ALLOW + DENY, L7 hints, ns-local + root-ns policies, allow/deny signal accumulator |
-| `internal/policy/calico/` | Calico GlobalNetworkPolicy/NetworkPolicy engine. Decodes raw CRDs, emits rules + status |
+| `internal/policy/calico/` | Calico GlobalNetworkPolicy/NetworkPolicy engine. Decodes raw CRDs + Tiers, emits rules + status + per-workload tier chain (`buildChain.go`) |
 | `internal/mesh/` | Mesh detection dispatcher (interface + evaluate) |
 | `internal/mesh/istio/` | Istio-specific mesh membership, PeerAuthentication, mTLS reachability, component detection |
 | `internal/store/` | Cache/store layer: assembles what UI reads. Builds NodeInfo, neighbor lists, issues, reachability, layering. All API handlers read from here |
@@ -46,6 +47,7 @@ Grep from the directory to find specific symbols. File-level detail lives in the
 | PolicySource interface | `internal/policy/policy.go:9` |
 | Engine registry (add new engine) | `internal/graph/buildGraph.go` (`BuildGraph`) |
 | Status derive + intersect | `internal/policy/statusKeys.go` |
+| Calico tier chain (k8s NPs at default tier order 1000, Pass, defaultAction) | `internal/policy/networkChain.go`: `ResolveNetworkChain` (status, wired in `graph/renderEngine.go` `UpdateStatusKeys`), `ResolvePeerChain` (per-peer CIDR, wired in `store/reachability.go` `applyCalicoChain` + `buildIssues.go` `decidesDnsEgress`); model `internal/models/chain.go` |
 | Shared status catalog | `internal/policy/catalog.go` |
 | Route registration | `internal/api/api.go` |
 

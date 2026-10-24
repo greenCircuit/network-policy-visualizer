@@ -80,6 +80,11 @@ func MissingDns(ctx context.Context, data *models.Cache) []models.Issue {
 					continue
 				}
 
+				// k8s + calico share one Calico chain: only the deciding layer reports
+				if !decidesDnsEgress(data, engineName, srcNsID, src.ID, dnsNsID, dnsNode) {
+					continue
+				}
+
 				verdict := collectToSide(eval.NodeRules[srcNsID], eval.NodeRules[src.ID], dnsNsID, dnsNodeID, data.WorkloadByID)
 
 				if verdict.Reason == ReasonNoOpinion {
@@ -129,6 +134,20 @@ func MissingDns(ctx context.Context, data *models.Cache) []models.Issue {
 		}
 	}
 	return issues
+}
+
+// decidesDnsEgress — false when the Calico chain hands src→DNS to another
+// layer (or nobody decides, e.g. Pass to profile allow). Engines outside the
+// chain, and src not selected by calico (no chain), report as before.
+func decidesDnsEgress(data *models.Cache, engineName, srcNsID, srcID, dnsNsID string, dnsNode *models.WorkloadNode) bool {
+	chain, ok := data.EvaluationResults[policy.CalicoEngine].Chains[srcID]
+	if !ok || (engineName != policy.K8sEngine && engineName != policy.CalicoEngine) {
+		return true
+	}
+	k8sEval := data.EvaluationResults[policy.K8sEngine]
+	k8sVerdict := collectToSide(k8sEval.NodeRules[srcNsID], k8sEval.NodeRules[srcID], dnsNsID, dnsNode.ID, data.WorkloadByID)
+	decision := chainDecision(chain, models.DirectionEgress, *dnsNode, k8sVerdict.Reason)
+	return decision.Decided && decision.DecidingEngine() == engineName
 }
 
 // blanket egress allow (no peer named) carrying targetPort, within one engine's rules

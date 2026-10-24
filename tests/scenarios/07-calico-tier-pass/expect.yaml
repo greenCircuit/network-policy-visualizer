@@ -1,0 +1,9 @@
+description: >
+  Tier order + Pass. egress-guard tier runs before default tier: floor denies
+  internet even when k8s allows 0.0.0.0/0, Pass hands cluster+LAN to k8s;
+  enrolled ns Passes everything so k8s NPs decide.
+workloads:
+  floored/app:
+    statuses: [lan-egress]
+  enrolled/api:
+    statuses: [air-gapped, ns-full-access]   # derive: ns access is no escape hatch

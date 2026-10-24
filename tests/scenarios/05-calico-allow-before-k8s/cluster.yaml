@@ -1,0 +1,63 @@
+# Calico GNP order 500 Allow runs before k8s NPs (order 1000, default tier).
+# Allow is final → k8s egress restriction never evaluated, egress = everything.
+# Live cluster shape: egress-enroll-namespaces vs gitlab NPs.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: enrolled
+  labels:
+    kubernetes.io/metadata.name: enrolled
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: enrolled
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: registry.example.com/scenarios/api:1.0.0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-ns-only
+  namespace: enrolled
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: enrolled
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: enrolled
+---
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-enroll-namespaces
+spec:
+  order: 500
+  tier: default
+  selector: all()
+  namespaceSelector: kubernetes.io/metadata.name in {"enrolled"}
+  types: [Egress]
+  egress:
+    - action: Allow
+      source: {}
+      destination: {}

@@ -2,24 +2,28 @@
 # on top of the existing per-namespace k8s + istio stories. GNPs render as a
 # separate engine ("calico") with their own edges, badges, and precedence.
 #
-# Three policies, one flat "default" tier, first-match wins by order:
+# One flat "default" tier, first-match wins by order. k8s NPs sit in the same
+# tier at order 1000: GNPs below 1000 decide before them, GNPs at 1000+ only
+# see what k8s didn't match.
 #
-#   order 100  egress-enroll-full     kube-system + analytics → full egress
-#                                     (infra/observability exempt from lockdown)
-#   order 500  egress-https-only      storefront → 443/TCP anywhere only
-#                                     (public tier: outbound HTTPS, nothing else)
-#   order 1000 egress-cluster-only    every workload → pod + service CIDR only
-#                                     (baseline: east-west allowed, internet denied)
+#   order 100  egress-enroll-full      kube-system → full egress (exempt)
+#   order 500  egress-https-only       storefront → 443/TCP anywhere only
+#   order 800  egress-fraud-lockdown   payments/fraud-check → cluster nets, deny rest
+#   order 900  egress-corp-metrics-lan private-net → 172.20.0.0/16
+#   order 1000 egress-cluster-only     everyone but analytics → pod + svc CIDR
+#                                      (after k8s: catches what k8s didn't match)
 #
 # Stakeholder story:
 #   - storefront/web can still reach internet, but ONLY on 443 (order 500 wins).
-#   - payments, private-net, mesh-conflicts land on order 1000 → cluster-only.
-#     Any 0.0.0.0/0 egress from those tiers = Calico deny badge, engine=calico.
-#   - kube-system/coredns + analytics/* keep working (order 100 exempt).
+#   - payments/fraud-check: k8s allows 0.0.0.0/0:443, lockdown at 800 denies it
+#     first → policy conflict, engine=calico.
+#   - analytics stays plain Kubernetes: no GNP selects it, so k8s alone decides
+#     (enrich's locked egress has no port 53 → no dns).
+#   - kube-system/coredns keeps working (order 100 exempt).
 #
-# All three use Selector: all() → NamespaceWide is asserted, so the graph layer
-# collapses fan-out to a single arrow per (ns, direction). Tier + order chips
-# render on culprit rows so the operator sees why a given policy fired.
+# All() selectors assert NamespaceWide, so the graph layer collapses fan-out
+# to a single arrow per (ns, direction). Tier + order chips render on culprit
+# rows so the operator sees why a given policy fired.
 ---
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
@@ -28,7 +32,7 @@ metadata:
 spec:
   order: 100
   selector: all()
-  namespaceSelector: kubernetes.io/metadata.name in { "kube-system", "analytics" }
+  namespaceSelector: kubernetes.io/metadata.name == 'kube-system'
   types:
     - Egress
   egress:
@@ -51,6 +55,26 @@ spec:
         ports:
           - 443
 ---
+# fraud-check lockdown before k8s NPs: denies the 0.0.0.0/0:443 its k8s NP
+# allows. -> policy conflict by calico
+apiVersion: projectcalico.org/v3
+kind: GlobalNetworkPolicy
+metadata:
+  name: egress-fraud-lockdown
+spec:
+  order: 800
+  selector: app == 'fraud-check'
+  namespaceSelector: kubernetes.io/metadata.name == 'payments'
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      destination:
+        nets:
+          - 10.42.0.0/16
+          - 10.43.0.0/16
+    - action: Deny
+---
 apiVersion: projectcalico.org/v3
 kind: GlobalNetworkPolicy
 metadata:
@@ -58,6 +82,7 @@ metadata:
 spec:
   order: 1000
   selector: all()
+  namespaceSelector: kubernetes.io/metadata.name != 'analytics'
   types:
     - Egress
   egress:

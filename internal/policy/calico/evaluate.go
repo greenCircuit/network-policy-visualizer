@@ -7,6 +7,8 @@ import (
 
 	"alatyr/internal/k8s"
 	"alatyr/internal/models"
+
+	calicov3 "github.com/projectcalico/api/pkg/apis/projectcalico/v3"
 )
 
 const sourceName = "calico"
@@ -33,7 +35,11 @@ func (s *source) Name() string {
 // Two-level filter: nsSelector runs per-ns, workload selector per-workload.
 // Kills O(workloads × policies) nsSelector calls at scale.
 func (s *source) Evaluate(ctx context.Context, namespaces []string, index map[string]models.NSIndex) (models.EvaluationResult, error) {
-	policies, err := s.getPolicies(ctx)
+	tiers, err := s.getTiers()
+	if err != nil {
+		return models.EvaluationResult{}, err
+	}
+	policies, err := s.getPolicies(ctx, tiers)
 	if err != nil {
 		return models.EvaluationResult{}, err
 	}
@@ -46,6 +52,7 @@ func (s *source) Evaluate(ctx context.Context, namespaces []string, index map[st
 		NodePolicies:   map[string][]models.PolicyRef{},
 		NodeRules:      map[string]models.NodeRules{},
 		Nodes:          map[string]models.WorkloadNode{},
+		Chains:         map[string][]models.ChainTier{},
 	}
 
 	for _, ns := range namespaces {
@@ -57,6 +64,7 @@ func (s *source) Evaluate(ctx context.Context, namespaces []string, index map[st
 		if len(cache.policies) == 0 {
 			continue
 		}
+		cache.tiers = tiers
 		for _, node := range index[ns].Workloads {
 			s.resolveWorkload(cache, node, ns, &result)
 		}
@@ -118,6 +126,7 @@ func (s *source) resolveWorkload(cache nsSelection, node models.WorkloadNode, ns
 	result.DenyByNs[ns] = append(result.DenyByNs[ns], nodeRules.Ingress.Deny...)
 
 	result.PolicyStatuses[node.ID] = buildPolicyStatus(selecting, egressEdges, ingressEdges)
+	result.Chains[node.ID] = buildChain(selecting, cache.tiers)
 	if refs := policyRefs(selecting); len(refs) > 0 {
 		result.NodePolicies[node.ID] = refs
 	}
@@ -186,7 +195,7 @@ func unenforcedRule(direction models.Direction, contributor models.PolicyRef) mo
 // each into a globalPolicy. Decode errors fail loud — the PolicySource contract
 // requires surfacing them rather than rendering a partial graph. Returns nothing
 // on clusters without Calico (client returns nil).
-func (s *source) getPolicies(_ context.Context) ([]globalPolicy, error) {
+func (s *source) getPolicies(_ context.Context, tiers map[string]tierInfo) ([]globalPolicy, error) {
 	raw, err := s.client.GetGlobalNetworkPolicies()
 	if err != nil {
 		return nil, err
@@ -197,7 +206,31 @@ func (s *source) getPolicies(_ context.Context) ([]globalPolicy, error) {
 		if err != nil {
 			return nil, fmt.Errorf("calico GlobalNetworkPolicy %q: %w", gnp.Name, err)
 		}
+		info, ok := tiers[gp.tier]
+		if !ok {
+			return nil, fmt.Errorf("calico GlobalNetworkPolicy %q: tier %q not found", gnp.Name, gp.tier)
+		}
+		gp.tierOrder = info.order
 		out = append(out, gp)
 	}
 	return out, nil
+}
+
+// getTiers — Tier objects keyed by name. Built-in default tier added when the
+// API doesn't list it (fixtures). Unset order = applied last; unset
+// defaultAction = Deny.
+func (s *source) getTiers() (map[string]tierInfo, error) {
+	raw, err := s.client.GetTiers()
+	if err != nil {
+		return nil, err
+	}
+	tiers := map[string]tierInfo{defaultTierName: lookupTier(nil, defaultTierName)}
+	for _, tier := range raw {
+		info := tierInfo{order: normalizeOrder(tier.Spec.Order), endAction: models.VerdictDeny}
+		if tier.Spec.DefaultAction != nil && *tier.Spec.DefaultAction == calicov3.Pass {
+			info.endAction = models.VerdictPass
+		}
+		tiers[tier.Name] = info
+	}
+	return tiers, nil
 }

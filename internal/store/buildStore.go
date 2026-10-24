@@ -343,6 +343,7 @@ func GetWorkloadMesh(data *models.Cache, nodeId string) models.MeshMembership {
 // future consumers) don't need to re-derive.
 func stampStatuses(cache *models.Cache) {
 	statusBySource := map[string]map[string]models.PolicyStatus{}
+	chains := map[string][]models.ChainTier{}
 	for engineName, result := range cache.EvaluationResults {
 		for nodeID, status := range result.PolicyStatuses {
 			if statusBySource[nodeID] == nil {
@@ -350,9 +351,12 @@ func stampStatuses(cache *models.Cache) {
 			}
 			statusBySource[nodeID][engineName] = status
 		}
+		for nodeID, chain := range result.Chains {
+			chains[nodeID] = chain
+		}
 	}
 	for ns, nsIndex := range cache.NsIndex {
-		graph.UpdateStatusKeys(nsIndex.Workloads, statusBySource)
+		graph.UpdateStatusKeys(nsIndex.Workloads, statusBySource, chains)
 		cache.NsIndex[ns] = nsIndex
 	}
 	// WorkloadByID holds by-value copies of pre-stamp workloads — refresh so

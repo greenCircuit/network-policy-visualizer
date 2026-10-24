@@ -1,0 +1,42 @@
+# k8s egress to 0.0.0.0/0, ingress locked with no rules.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: notify
+  labels:
+    kubernetes.io/metadata.name: notify
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sender
+  namespace: notify
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sender
+  template:
+    metadata:
+      labels:
+        app: sender
+    spec:
+      containers:
+        - name: sender
+          image: registry.example.com/scenarios/sender:1.0.0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sender-internet
+  namespace: notify
+spec:
+  podSelector:
+    matchLabels:
+      app: sender
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0

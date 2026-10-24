@@ -18,6 +18,9 @@ from typing import Callable
 import pytest
 import requests
 
+# scenarios/ = binary-only suite with own rootdir + CI job, needs no cluster
+collect_ignore = ["scenarios"]
+
 from libraries import cluster
 from libraries.cluster.common import POST_APPLY_WAIT
 from libraries.constants import (

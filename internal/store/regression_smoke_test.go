@@ -59,6 +59,9 @@ func (c *fakeClient) GetPeerAuthentications(string) ([]*istiosec.PeerAuthenticat
 func (c *fakeClient) GetGlobalNetworkPolicies() ([]*calicov3.GlobalNetworkPolicy, error) {
 	return nil, nil
 }
+func (c *fakeClient) GetTiers() ([]*calicov3.Tier, error) {
+	return nil, nil
+}
 func (c *fakeClient) GetK8sPolicyByName(string, string) (*networkingv1.NetworkPolicy, error) {
 	return nil, nil
 }

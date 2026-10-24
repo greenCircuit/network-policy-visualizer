@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"alatyr/internal/config"
 	"alatyr/internal/mesh"
 	"alatyr/internal/models"
 	"alatyr/internal/policy"
@@ -315,7 +316,6 @@ func PoliciesCanReach(ctx context.Context, data *models.Cache, srcNodeId, srcNod
 		Verdict: "allow",
 		Engines: map[string]EngineVerdict{},
 	}
-	blockedBy := ""
 	for engineName, evaluation := range data.EvaluationResults {
 		egressEval := collectToSide(evaluation.NodeRules[srcNsId], evaluation.NodeRules[srcNodeId], dstNsId, destNodeId, idIndex)
 		ingressEval := collectFromSide(evaluation.NodeRules[dstNsId], evaluation.NodeRules[destNodeId], srcNsId, srcNodeId, idIndex)
@@ -327,43 +327,104 @@ func PoliciesCanReach(ctx context.Context, data *models.Cache, srcNodeId, srcNod
 			DstPolicies: evaluation.NodePolicies[destNodeId],
 		}
 
-		// A direction permits when it explicitly allows this peer or no policy
-		// governs it; every block reason (explicit-deny, carved-out,
-		// locked-no-match, default-deny) does not. Both sides must permit.
-		egressOK := false
-		if egressEval.Reason == ReasonPermitted || egressEval.Reason == ReasonNoOpinion {
-			egressOK = true
-		}
-		ingressOK := false
-		if ingressEval.Reason == ReasonPermitted || ingressEval.Reason == ReasonNoOpinion {
-			ingressOK = true
-		}
-
-		switch {
-		case egressEval.Reason == ReasonNoOpinion && ingressEval.Reason == ReasonNoOpinion:
-			engineVerdict.Status = "not enforced"
-		case egressOK && ingressOK:
-			engineVerdict.Status = "allow"
-		default:
-			engineVerdict.Status = "deny"
-			if blockedBy == "" {
-				blockedBy = engineName
-			} else {
-				blockedBy = blockedBy + ", " + engineName
-			}
-		}
+		engineVerdict.Status = engineStatus(egressEval.Reason, ingressEval.Reason)
 		result.Engines[engineName] = engineVerdict
 	}
+	applyCalicoChain(data, result.Engines, srcNodeId, destNodeId)
 
 	// Verdict here is the policy-layer answer. Mesh (transport) verdicts are
 	// separate — callers combine via MeshReachabilityUsingNodes.
-	if blockedBy != "" {
+	if blockedBy := blockingEngines(result.Engines); blockedBy != "" {
 		result.Verdict = "deny"
 		result.Reason = "blocked by: " + blockedBy
 	} else {
 		result.Reason = "all engines permit"
 	}
 	return result
+}
+
+// engineStatus — a direction permits when it explicitly allows this peer or no
+// policy governs it; every block reason (explicit-deny, carved-out,
+// locked-no-match, default-deny) does not. Both sides must permit.
+func engineStatus(egress, ingress DirectionReason) string {
+	permits := func(reason DirectionReason) bool {
+		return reason == ReasonPermitted || reason == ReasonNoOpinion
+	}
+	switch {
+	case egress == ReasonNoOpinion && ingress == ReasonNoOpinion:
+		return "not enforced"
+	case permits(egress) && permits(ingress):
+		return "allow"
+	default:
+		return "deny"
+	}
+}
+
+// blockingEngines — sorted, comma-joined names of engines denying the pair.
+func blockingEngines(engines map[string]EngineVerdict) string {
+	var blocking []string
+	for engineName, verdict := range engines {
+		if verdict.Status == "deny" {
+			blocking = append(blocking, engineName)
+		}
+	}
+	slices.Sort(blocking)
+	return strings.Join(blocking, ", ")
+}
+
+// applyCalicoChain — Calico enforces k8s NPs in its own first-match chain, so
+// k8s + calico are one layer, not two ANDed engines. Re-stamps both statuses:
+// only the layer that decided a deny blocks; a layer passed over or overridden
+// stops blocking. No-op without calico or when calico selects neither end
+// (no chain → per-engine verdicts already exact).
+func applyCalicoChain(data *models.Cache, engines map[string]EngineVerdict, srcID, dstID string) {
+	calicoEval := data.EvaluationResults[policy.CalicoEngine]
+	srcChain, srcOk := calicoEval.Chains[srcID]
+	dstChain, dstOk := calicoEval.Chains[dstID]
+	if !srcOk && !dstOk {
+		return
+	}
+	k8sVerdict := engines[policy.K8sEngine]
+	egress := chainDecision(srcChain, models.DirectionEgress, data.WorkloadByID[dstID], k8sVerdict.Egress.Reason)
+	ingress := chainDecision(dstChain, models.DirectionIngress, data.WorkloadByID[srcID], k8sVerdict.Ingress.Reason)
+	for _, engineName := range []string{policy.K8sEngine, policy.CalicoEngine} {
+		verdict, ok := engines[engineName]
+		if !ok {
+			continue
+		}
+		verdict.Status = chainEngineStatus(engineName, verdict.Status, egress, ingress)
+		engines[engineName] = verdict
+	}
+}
+
+// chainDecision — chain outcome toward one peer. k8s reason maps onto the k8s
+// slot: no opinion = not selected, permitted = allow, any block = no match
+// (Calico falls through, not deny).
+func chainDecision(chain []models.ChainTier, direction models.Direction, peer models.WorkloadNode, k8sReason DirectionReason) policy.ChainDecision {
+	k8sSelected := k8sReason != ReasonNoOpinion && k8sReason != ""
+	return policy.ResolvePeerChain(chain, direction, peerRangeOf(peer), k8sSelected, k8sReason == ReasonPermitted)
+}
+
+// peerRangeOf — CIDR node = its range; workloads and ns nodes live in pod space.
+func peerRangeOf(peer models.WorkloadNode) string {
+	if peer.Type == models.NodeTypeCIDR {
+		return strings.TrimPrefix(peer.ID, models.CIDRIDPrefix)
+	}
+	return config.Get().PodCIDR
+}
+
+// chainEngineStatus — deny only when this engine decided a deny in some
+// direction; otherwise allow, keeping "not enforced" for engines with no say.
+func chainEngineStatus(engineName, current string, decisions ...policy.ChainDecision) string {
+	for _, decision := range decisions {
+		if !decision.Allowed && decision.DecidingEngine() == engineName {
+			return "deny"
+		}
+	}
+	if current == "not enforced" {
+		return current
+	}
+	return "allow"
 }
 
 // IsEndpointsReachable is the endpoint-facing answer: policy-layer verdict
