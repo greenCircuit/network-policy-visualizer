@@ -292,14 +292,98 @@ func TestGetTargetIngressTuples_NoRules(t *testing.T) {
 
 // generateTuples — namespace-only selector
 
+// namespaceSelector {} = all pods in all namespaces → one ns-wide rule per ns node
 func TestGenerateTuples_NSOnly_CatchAll(t *testing.T) {
+	otherNSNode := models.WorkloadNode{ID: "ns-other", Type: models.NodeTypeNamespace, Namespace: "other", Labels: map[string]string{"kubernetes.io/metadata.name": "other"}}
+	index := buildMultiNSIndex(map[string][]models.WorkloadNode{
+		"default": defaultTestNodesWithNS(),
+		"other":   {otherNSNode},
+	})
 	peer := networkingv1.NetworkPolicyPeer{
-		NamespaceSelector: &metav1.LabelSelector{}, // empty = catch-all → skip
+		NamespaceSelector: &metav1.LabelSelector{},
 	}
-	tuples, _ := expandPeerRules(testPolicy("pol", "default"), 0, models.DirectionEgress, peer, nil, buildTestIndex(defaultTestNodesWithNS()))
-	if tuples != nil {
-		t.Errorf("catch-all namespace selector should return nil, got %v", tuples)
+	ports := []models.Port{{Port: 8080, Protocol: "TCP"}}
+	tuples, _ := expandPeerRules(testPolicy("pol", "default"), 0, models.DirectionIngress, peer, ports, index)
+	if len(tuples) != 2 {
+		t.Fatalf("expected 1 tuple per namespace (2 total), got %d: %+v", len(tuples), tuples)
 	}
+	gotTargets := map[string]bool{}
+	for _, tuple := range tuples {
+		gotTargets[tuple.DstID] = true
+		if tuple.Coverage != models.CoverageAllowAllNs {
+			t.Errorf("want coverage %q, got %q", models.CoverageAllowAllNs, tuple.Coverage)
+		}
+		if tuple.AllPorts || len(tuple.Ports) != 1 || tuple.Ports[0].Port != 8080 {
+			t.Errorf("rule ports must stay restricted to 8080, got AllPorts=%v Ports=%+v", tuple.AllPorts, tuple.Ports)
+		}
+	}
+	for _, wantID := range []string{nodeNS.ID, otherNSNode.ID} {
+		if !gotTargets[wantID] {
+			t.Errorf("missing tuple targeting ns node %s, got %v", wantID, gotTargets)
+		}
+	}
+}
+
+// Flux shape: allow-egress locks ingress to own ns, allow-scraping opens 8080
+// from every ns. Pod in another ns must land in the protected node's allow bucket.
+func TestBuildAllowRulesByNs_CatchAllNSIngressReachesOtherNamespaces(t *testing.T) {
+	fluxNSNode := models.WorkloadNode{ID: "ns-flux", Type: models.NodeTypeNamespace, Namespace: "flux", Labels: map[string]string{"kubernetes.io/metadata.name": "flux"}}
+	controller := models.WorkloadNode{ID: "controller-uid", Labels: map[string]string{"app": "controller"}, Namespace: "flux"}
+	index := buildMultiNSIndex(map[string][]models.WorkloadNode{
+		"default": defaultTestNodesWithNS(),
+		"flux":    {controller, fluxNSNode},
+	})
+	scrapePort := intstr.FromInt32(8080)
+	tcp := corev1.ProtocolTCP
+	policies := map[string][]*networkingv1.NetworkPolicy{"flux": {
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "allow-egress", Namespace: "flux"},
+			Spec: networkingv1.NetworkPolicySpec{
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress:     []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}}},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "allow-scraping", Namespace: "flux"},
+			Spec: networkingv1.NetworkPolicySpec{
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+				Ingress: []networkingv1.NetworkPolicyIngressRule{{
+					From:  []networkingv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Port: &scrapePort, Protocol: &tcp}},
+				}},
+			},
+		},
+	}}
+
+	_, nodeRules, _ := buildAllowRulesByNs(index, policies)
+
+	// podSelector {} selects the whole ns → rules bucket under the flux ns node
+	var scrapingSources []string
+	for _, rule := range nodeRules[fluxNSNode.ID].Ingress.Allow {
+		if rule.Contributor.Name != "allow-scraping" {
+			continue
+		}
+		scrapingSources = append(scrapingSources, rule.SrcID)
+		// AllowAll would admit external CIDRs too — ns selector is pods only
+		if rule.Coverage != models.CoverageAllowAllNs {
+			t.Errorf("allow-scraping rule from %s: want coverage %q, got %q", rule.SrcID, models.CoverageAllowAllNs, rule.Coverage)
+		}
+	}
+	if !contains(scrapingSources, nodeNS.ID) {
+		t.Errorf("allow-scraping must admit ns %s, got sources %v", nodeNS.ID, scrapingSources)
+	}
+	if !contains(scrapingSources, fluxNSNode.ID) {
+		t.Errorf("allow-scraping must admit own ns %s, got sources %v", fluxNSNode.ID, scrapingSources)
+	}
+}
+
+func contains(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestGenerateTuples_NSOnly_Match(t *testing.T) {

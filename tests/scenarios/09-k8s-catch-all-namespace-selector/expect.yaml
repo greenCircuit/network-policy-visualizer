@@ -1,0 +1,36 @@
+description: >
+  namespaceSelector {} (no podSelector) admits every pod in every namespace.
+  Must not be dropped: flux-style allow-scraping opens 8080 cluster-wide even
+  when allow-egress locks ingress to own ns; a lone catch-all ingress policy
+  stays enforced instead of vanishing. External CIDRs are not covered.
+workloads:
+  flux/controller:
+    include: [cross-namespace]
+  solo/server:
+    include: [cross-namespace]
+    exclude: [air-gapped]
+reachability:
+  # locked by allow-egress, opened cluster-wide by allow-scraping
+  - from: apps/client
+    to: flux/controller
+    verdict: allow
+    engines: {k8s: allow}
+  # egress side: namespaceSelector {} reaches every ns
+  - from: apps/egress-only
+    to: flux/controller
+    verdict: allow
+    engines: {k8s: allow}
+  # lone catch-all policy: governed + permitted, not "not enforced"
+  - from: apps/client
+    to: solo/server
+    verdict: allow
+    engines: {k8s: allow}
+  # catch-all ns selector is pods only — no external peers
+  - from: apps/egress-only
+    to: cidr:0.0.0.0/0
+    verdict: deny
+    engines: {k8s: deny}
+  - from: cidr:0.0.0.0/0
+    to: solo/server
+    verdict: deny
+    engines: {k8s: deny}

@@ -65,11 +65,57 @@ def _diff_workloads(expected: dict[str, dict], actual: dict[str, list[str]]) -> 
     return mismatches
 
 
+def _endpoints_by_key(nodes: list[dict]) -> dict[str, dict]:
+    """Probe endpoints: workloads as "namespace/label", CIDR nodes by id ("cidr:…")."""
+    endpoints = {}
+    for node in nodes:
+        if node["type"] == "namespace":
+            continue
+        endpoint_key = node["id"] if node["type"] == "cidr" else f"{node['namespace']}/{node['label']}"
+        endpoints[endpoint_key] = node
+    return endpoints
+
+
+def _fetch_reachability(base_url: str, source: dict, destination: dict) -> dict:
+    # handler rejects empty ns params; CIDR nodes have none, any non-ns value resolves to no ns node
+    params = {
+        "srcId": source["id"],
+        "srcNs": source["namespace"] or "-",
+        "dstId": destination["id"],
+        "dstNs": destination["namespace"] or "-",
+    }
+    response = requests.get(f"{base_url}/api/reachable", params=params, timeout=10)
+    response.raise_for_status()
+    return response.json()
+
+
+def _diff_reachability(base_url: str, expected: list[dict], endpoints: dict[str, dict]) -> list[str]:
+    """verdict = fused answer; engines = per-engine status (allow / deny / not enforced)."""
+    mismatches = []
+    for probe in expected:
+        label = f"{probe['from']} -> {probe['to']}"
+        missing = [key for key in (probe["from"], probe["to"]) if key not in endpoints]
+        if missing:
+            mismatches.append(f"{label}: {missing} not in graph")
+            continue
+        result = _fetch_reachability(base_url, endpoints[probe["from"]], endpoints[probe["to"]])
+        if "verdict" in probe and result["verdict"] != probe["verdict"]:
+            mismatches.append(f"{label}: verdict want {probe['verdict']}, got {result['verdict']} ({result.get('reason')})")
+        engine_results = result.get("engines") or {}
+        for engine, want_status in probe.get("engines", {}).items():
+            got_status = engine_results.get(engine, {}).get("status")
+            if got_status != want_status:
+                mismatches.append(f"{label}: {engine} want {want_status}, got {got_status}")
+    return mismatches
+
+
 @pytest.mark.parametrize(("scenario_dir", "expectation"), _scenario_params())
 def test_scenario(scenario_dir: Path, expectation: dict, start_server):
     base_url = start_server(scenario_dir)
     response = requests.get(f"{base_url}/api/graph", timeout=10)
     response.raise_for_status()
+    nodes = response.json()["nodes"]
 
-    mismatches = _diff_workloads(expectation["workloads"], _statuses_by_workload(response.json()["nodes"]))
+    mismatches = _diff_workloads(expectation["workloads"], _statuses_by_workload(nodes))
+    mismatches += _diff_reachability(base_url, expectation.get("reachability", []), _endpoints_by_key(nodes))
     assert not mismatches, expectation.get("description", "") + "\n" + "\n".join(mismatches)

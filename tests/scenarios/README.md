@@ -28,6 +28,11 @@ workloads:
     statuses: [internet-egress]   # exact set; [] = no badges
     include: [lan-egress]         # must be present
     exclude: [air-gapped]         # must be absent
+reachability:                     # optional, probes /api/reachable
+  - from: apps/client             # "namespace/workload" or CIDR node id ("cidr:0.0.0.0/0")
+    to: flux/controller
+    verdict: allow                # fused verdict: allow | deny
+    engines: {k8s: allow}         # per-engine status: allow | deny | not enforced
 ```
 
 Expectations = real enforcement behavior, not current tool output.
@@ -48,3 +53,4 @@ Expectations = real enforcement behavior, not current tool output.
 | `06-calico-fallthrough-after-k8s` | unmatched k8s egress falls to GNP order 2000 |
 | `07-calico-tier-pass` | Tier order + Pass: egress-guard floor denies internet over k8s allow, Pass hands cluster/LAN to k8s |
 | `08-calico-ingress-port-deny` | Ingress Deny on `destination.ports: [22]` only blocks :22; rest Passes to k8s → internet-full |
+| `09-k8s-catch-all-namespace-selector` | `namespaceSelector: {}` admits every ns (flux allow-scraping shape), lone catch-all policy stays enforced, external CIDRs not covered |

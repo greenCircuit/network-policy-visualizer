@@ -1,0 +1,204 @@
+# namespaceSelector {} with no podSelector = every pod in every namespace (#65).
+# Shapes from live cluster:
+#
+#   flux/controller  flux allow-egress (ingress from own ns, egress [{}])
+#                    + allow-scraping (ingress from namespaceSelector {} on 8080)
+#                    → any ns reaches it on 8080
+#   solo/server      only policy: ingress from namespaceSelector {} on 8080
+#                    → policy must stay visible, not read as unenforced
+#   apps/client      no policy, plain source
+#   apps/egress-only egress to namespaceSelector {} only
+#                    → reaches every ns, but not an external CIDR
+#   apps/internet-client  ipBlock 0.0.0.0/0 egress, only there to put a CIDR node in the graph
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flux
+  labels:
+    kubernetes.io/metadata.name: flux
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: solo
+  labels:
+    kubernetes.io/metadata.name: solo
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: apps
+  labels:
+    kubernetes.io/metadata.name: apps
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: controller
+  namespace: flux
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: controller
+  template:
+    metadata:
+      labels:
+        app: controller
+    spec:
+      containers:
+        - name: controller
+          image: registry.example.com/scenarios/controller:1.0.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server
+  namespace: solo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: server
+  template:
+    metadata:
+      labels:
+        app: server
+    spec:
+      containers:
+        - name: server
+          image: registry.example.com/scenarios/server:1.0.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: client
+  namespace: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: client
+  template:
+    metadata:
+      labels:
+        app: client
+    spec:
+      containers:
+        - name: client
+          image: registry.example.com/scenarios/client:1.0.0
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: egress-only
+  namespace: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: egress-only
+  template:
+    metadata:
+      labels:
+        app: egress-only
+    spec:
+      containers:
+        - name: egress-only
+          image: registry.example.com/scenarios/egress-only:1.0.0
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress
+  namespace: flux
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-scraping
+  namespace: flux
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: server-any-ns
+  namespace: solo
+spec:
+  podSelector:
+    matchLabels:
+      app: server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - port: 8080
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: egress-any-ns
+  namespace: apps
+spec:
+  podSelector:
+    matchLabels:
+      app: egress-only
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: internet-client
+  namespace: apps
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: internet-client
+  template:
+    metadata:
+      labels:
+        app: internet-client
+    spec:
+      containers:
+        - name: internet-client
+          image: registry.example.com/scenarios/internet-client:1.0.0
+---
+# Gives the graph an external CIDR node so egress-only → internet can be probed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: internet-client
+  namespace: apps
+spec:
+  podSelector:
+    matchLabels:
+      app: internet-client
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
