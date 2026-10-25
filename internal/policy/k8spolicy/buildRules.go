@@ -255,14 +255,19 @@ func expandPeerRules(networkPolicy *networkingv1.NetworkPolicy, ruleIndex int, d
 	coverage := models.CoverageRestricted
 	// namespace only set correct coverage enum
 	if peer.PodSelector == nil && peer.NamespaceSelector != nil {
-		if isCatchAll(peer.NamespaceSelector.MatchLabels, len(peer.NamespaceSelector.MatchExpressions)) {
-			return nil, nil
-		}
+		// {} = every pod in every namespace, same shape as podSelector {} + namespaceSelector {}
+		catchAllNS := isCatchAll(peer.NamespaceSelector.MatchLabels, len(peer.NamespaceSelector.MatchExpressions))
 		for _, nsIndex := range index {
-			if nsIndex.NSNode == nil || !utils.LabelsMatch(peer.NamespaceSelector.MatchLabels, nsIndex.NSNode.Labels) {
+			if nsIndex.NSNode == nil {
+				continue
+			}
+			if !catchAllNS && !utils.LabelsMatch(peer.NamespaceSelector.MatchLabels, nsIndex.NSNode.Labels) {
 				continue
 			}
 			dstIDs = append(dstIDs, nsIndex.NSNode.ID)
+			if catchAllNS {
+				coverage = models.CoverageAllowAllNs
+			}
 		}
 	}
 
